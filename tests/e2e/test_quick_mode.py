@@ -6,6 +6,9 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, expect
 
+_PREVIEW_TIMEOUT_MS = 15_000
+_PREVIEW_SRC = re.compile(r"^data:image/png;base64,.+")
+
 
 @pytest.mark.e2e
 class TestFileUpload:
@@ -193,10 +196,7 @@ class TestRealFileLoadingAndPreview:
         expect(load_btn).to_be_visible()
         load_btn.click()
 
-        # Wait for file to load and metadata to be extracted
-        app_page.wait_for_timeout(3000)
-
-        # Verify file context appears in header (hidden class removed)
+        # Verify file context appears in header after metadata extraction
         file_context = app_page.locator("#file-context")
         expect(file_context).to_be_visible()
         expect(file_context).not_to_have_class(re.compile(r"hidden"))
@@ -214,12 +214,10 @@ class TestRealFileLoadingAndPreview:
         expect(gps_badge).to_be_visible()
         expect(gps_badge).to_have_text("GPS")
 
-        # Verify preview image is generated
+        # Visibility alone doesn't mean the asynchronous preview is ready.
         preview_img = app_page.locator("#preview-image")
+        expect(preview_img).to_have_attribute("src", _PREVIEW_SRC, timeout=_PREVIEW_TIMEOUT_MS)
         expect(preview_img).to_be_visible()
-        # Preview should have a src attribute with base64 data or URL
-        src = preview_img.get_attribute("src")
-        assert src is not None and len(src) > 0, "Preview image should have a src"
 
         # Verify timeline appears with duration
         timeline_container = app_page.locator("#timeline-container")
@@ -236,23 +234,19 @@ class TestRealFileLoadingAndPreview:
         video_input = app_page.locator("#video-path-input")
         video_input.fill(str(test_video_path))
         app_page.locator("#video-load-btn").click()
-        app_page.wait_for_timeout(3000)
 
-        # Verify preview is loaded
         preview_img = app_page.locator("#preview-image")
+        expect(preview_img).to_have_attribute("src", _PREVIEW_SRC, timeout=_PREVIEW_TIMEOUT_MS)
+        initial_src = preview_img.get_attribute("src")
+
+        # The initial preview is already at 50%; seek to a different frame.
+        app_page.locator('.timeline-quick-btn[data-percent="25"]').click()
+        app_page.wait_for_function(
+            """initialSrc => {
+                const src = document.querySelector('#preview-image')?.getAttribute('src');
+                return src?.startsWith('data:image/png;base64,') && src !== initialSrc;
+            }""",
+            arg=initial_src,
+            timeout=_PREVIEW_TIMEOUT_MS,
+        )
         expect(preview_img).to_be_visible()
-
-        # Click on a quick navigation button (50%)
-        mid_btn = app_page.locator('.timeline-quick-btn[data-percent="50"]')
-        expect(mid_btn).to_be_visible()
-        mid_btn.click()
-
-        # Wait for new preview to generate
-        app_page.wait_for_timeout(2000)
-
-        # Preview should have updated (different frame)
-        new_src = preview_img.get_attribute("src")
-        # Note: src may or may not change depending on auto-preview setting
-        # At minimum, verify preview is still visible
-        expect(preview_img).to_be_visible()
-        assert new_src is not None and len(new_src) > 0, "Preview should still have src after timeline change"
