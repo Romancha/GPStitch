@@ -13,6 +13,7 @@ from pathlib import Path
 
 from gpstitch.config import settings
 from gpstitch.models.job import JobStatus, RenderJobConfig
+from gpstitch.scripts.gopro_dashboard_wrapper import find_gopro_dashboard
 from gpstitch.services.job_manager import job_manager
 from gpstitch.services.renderer import generate_cli_command
 
@@ -740,30 +741,7 @@ class RenderService:
             else:
                 logger.warning(f"Wrapper script not found at {wrapper_path}, falling back to original")
 
-        # Check bin/ directory relative to project root
-        current_file = Path(__file__)
-        # Navigate from services/ up to project root
-        project_root = current_file.parents[3]  # services -> gpstitch -> src -> project
-        bin_script = project_root / "bin" / "gopro-dashboard.py"
-        if bin_script.exists():
-            return bin_script
-
-        # Check same directory as Python executable (pipx/venv installs)
-        import sys
-
-        python_bin_dir = Path(sys.executable).parent
-        venv_script = python_bin_dir / "gopro-dashboard.py"
-        if venv_script.exists():
-            return venv_script
-
-        # Check PATH
-        import shutil
-
-        path_script = shutil.which("gopro-dashboard.py")
-        if path_script:
-            return Path(path_script)
-
-        return None
+        return find_gopro_dashboard()
 
     def _get_process_env(self) -> dict:
         """Get environment variables for subprocess."""

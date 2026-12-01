@@ -20,11 +20,13 @@ The wrapper:
 3. Passes through all command-line arguments
 """
 
+import csv
 import logging
 import math
 import runpy
 import shutil
 import sys
+from importlib import metadata
 from pathlib import Path
 
 logging.basicConfig(
@@ -49,7 +51,9 @@ def find_gopro_dashboard() -> Path | None:
 
     Searches in:
     1. bin/ directory relative to project root (development)
-    2. System PATH (installed via pip)
+    2. The installed gopro-overlay distribution's file list
+    3. Next to the Python executable or in its Scripts/ subdirectory
+    4. System PATH
 
     Returns:
         Path to gopro-dashboard.py or None if not found
@@ -63,11 +67,26 @@ def find_gopro_dashboard() -> Path | None:
     if bin_script.exists():
         return bin_script
 
-    # Check same directory as Python executable (pipx/venv installs)
+    # The installer records the script's actual location, including user installs
+    # and other layouts where the scripts directory is not next to Python or on PATH.
+    try:
+        for installed_file in metadata.files("gopro-overlay") or ():
+            # PackagePath uses POSIX semantics even for Windows RECORD entries.
+            candidate = Path(installed_file.locate())
+            if candidate.name == "gopro-dashboard.py" and candidate.is_file():
+                return candidate.resolve()
+    except metadata.PackageNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError, csv.Error) as exc:
+        logger.debug("Could not locate gopro-dashboard.py from installed package metadata: %s", exc)
+
+    # In a venv the script can be next to Python; on Windows it can also
+    # be in Scripts/ when python.exe is at the installation root.
     python_bin_dir = Path(sys.executable).parent
-    venv_script = python_bin_dir / "gopro-dashboard.py"
-    if venv_script.exists():
-        return venv_script
+    for scripts_dir in (python_bin_dir, python_bin_dir / "Scripts"):
+        candidate = scripts_dir / "gopro-dashboard.py"
+        if candidate.is_file():
+            return candidate
 
     # Check PATH
     path_script = shutil.which("gopro-dashboard.py")
