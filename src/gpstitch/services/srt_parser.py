@@ -14,8 +14,9 @@ DJI SRT format example:
 """
 
 import logging
-import os
+import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,9 +26,12 @@ from gopro_overlay.gpmf import GPSFix
 from gopro_overlay.point import Point
 from gopro_overlay.timeseries import Entry, Timeseries
 
+from gpstitch.constants import KNOWN_FRACTIONAL_TZ_QUARTERS
+
 logger = logging.getLogger(__name__)
 
 # Regex patterns for DJI SRT parsing
+_RE_CUE_START = re.compile(r"(?m)^[ \t]*(\d{2,6}):([0-5]\d):([0-5]\d)[,.](\d{3})[ \t]*-->")
 _RE_DATETIME = re.compile(r"(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)")
 _RE_LATITUDE = re.compile(r"\[latitude:\s*([-\d.]+)\]")
 _RE_LONGITUDE = re.compile(r"\[longitude:\s*([-\d.]+)\]")
@@ -35,12 +39,12 @@ _RE_REL_ALT = re.compile(r"\[rel_alt:\s*([-\d.]+)")
 _RE_ABS_ALT = re.compile(r"abs_alt:\s*([-\d.]+)\]")
 
 # Camera metrics patterns
-_RE_ISO = re.compile(r"\[iso:\s*(\d+)\]")
-_RE_SHUTTER = re.compile(r"\[shutter:\s*([\d/.]+)\]")
-_RE_FNUM = re.compile(r"\[fnum:\s*([\d.]+)\]")
-_RE_EV = re.compile(r"\[ev:\s*([-\d.]+)\]")
-_RE_FOCAL_LEN = re.compile(r"\[focal_len:\s*([\d.]+)\]")
-_RE_CT = re.compile(r"\[ct:\s*(\d+)\]")
+_RE_ISO = re.compile(r"\[iso\s*:\s*(\d+)\]")
+_RE_SHUTTER = re.compile(r"\[shutter\s*:\s*([\d/.]+)\]")
+_RE_FNUM = re.compile(r"\[fnum\s*:\s*([\d.]+)\]")
+_RE_EV = re.compile(r"\[ev\s*:\s*([-\d.]+)\]")
+_RE_FOCAL_LEN = re.compile(r"\[focal_len\s*:\s*([\d.]+)\]")
+_RE_CT = re.compile(r"\[ct\s*:\s*(\d+)\]")
 
 
 @dataclass
@@ -64,6 +68,20 @@ class SrtPoint:
     ev: float | None = None
     focal_len: float | None = None
     ct: int | None = None  # color temperature
+    cue_start: timedelta | None = None  # subtitle position relative to the video start
+
+
+def _parse_optional_metric[T: (int, float)](
+    pattern: re.Pattern[str], block: str, convert: Callable[[str], T]
+) -> T | None:
+    match = pattern.search(block)
+    if match is None:
+        return None
+    try:
+        value = convert(match.group(1))
+        return value if math.isfinite(value) else None
+    except (ValueError, ArithmeticError):
+        return None
 
 
 def _parse_shutter(value: str) -> float:
@@ -126,13 +144,11 @@ def parse_srt(filepath: Path) -> list[SrtPoint]:
         if abs_alt_match:
             abs_alt = float(abs_alt_match.group(1))
 
-        # Extract camera metrics (optional)
-        iso_match = _RE_ISO.search(block)
-        shutter_match = _RE_SHUTTER.search(block)
-        fnum_match = _RE_FNUM.search(block)
-        ev_match = _RE_EV.search(block)
-        focal_len_match = _RE_FOCAL_LEN.search(block)
-        ct_match = _RE_CT.search(block)
+        cue = _RE_CUE_START.search(block)
+        cue_start = None
+        if cue:
+            h, m, s, ms = map(int, cue.groups())
+            cue_start = timedelta(hours=h, minutes=m, seconds=s, milliseconds=ms)
 
         points.append(
             SrtPoint(
@@ -141,12 +157,13 @@ def parse_srt(filepath: Path) -> list[SrtPoint]:
                 lon=lon,
                 rel_alt=rel_alt,
                 abs_alt=abs_alt,
-                iso=int(iso_match.group(1)) if iso_match else None,
-                shutter=_parse_shutter(shutter_match.group(1)) if shutter_match else None,
-                fnum=float(fnum_match.group(1)) if fnum_match else None,
-                ev=float(ev_match.group(1)) if ev_match else None,
-                focal_len=float(focal_len_match.group(1)) if focal_len_match else None,
-                ct=int(ct_match.group(1)) if ct_match else None,
+                iso=_parse_optional_metric(_RE_ISO, block, int),
+                shutter=_parse_optional_metric(_RE_SHUTTER, block, _parse_shutter),
+                fnum=_parse_optional_metric(_RE_FNUM, block, float),
+                ev=_parse_optional_metric(_RE_EV, block, float),
+                focal_len=_parse_optional_metric(_RE_FOCAL_LEN, block, float),
+                ct=_parse_optional_metric(_RE_CT, block, int),
+                cue_start=cue_start,
             )
         )
 
@@ -252,37 +269,67 @@ def estimate_tz_offset(
         logger.warning("Video file not found for tz offset estimation: %s", video_path)
         return None, "start"
 
-    stat = os.stat(video_path)
-    mtime_utc = datetime.fromtimestamp(stat.st_mtime, tz=UTC)
-    mtime_naive = mtime_utc.replace(tzinfo=None)
+    mtime_utc = datetime.fromtimestamp(video_path.stat().st_mtime, tz=UTC)
+    candidates = _mtime_offset_candidates(points[0].dt, points[-1].dt, mtime_utc)
+    error, quarters, role = min(candidates, key=lambda candidate: candidate[0])
+    offset = timedelta(minutes=quarters * 15)
+    logger.info("SRT timezone offset: %s, mtime_role=%s, boundary error=%.1fs", offset, role, error)
+    return offset, role
 
-    # Try both: compare first SRT (mtime=start) and last SRT (mtime=end) with mtime.
-    # The one with smaller rounding error to a standard timezone offset wins.
-    diff_first = (points[0].dt - mtime_naive).total_seconds()
-    diff_last = (points[-1].dt - mtime_naive).total_seconds()
 
-    quarter_first = round(diff_first / 900)
-    error_first = abs(diff_first - quarter_first * 900)
+def _mtime_offset_candidates(
+    local_start: datetime, local_end: datetime, mtime: datetime
+) -> list[tuple[float, int, str]]:
+    mtime_naive = mtime.replace(tzinfo=None)
+    candidates = []
+    for boundary, role in ((local_start, "start"), (local_end, "end")):
+        diff_seconds = (boundary - mtime_naive).total_seconds()
+        quarters = round(diff_seconds / 900)
+        candidates.append((abs(diff_seconds - quarters * 900), quarters, role))
+    return candidates
 
-    quarter_last = round(diff_last / 900)
-    error_last = abs(diff_last - quarter_last * 900)
 
-    if error_first <= error_last:
-        # mtime ≈ start of recording (first SRT point aligns better)
-        offset = timedelta(minutes=quarter_first * 15)
-        mtime_role = "start"
-    else:
-        # mtime ≈ end of recording (last SRT point aligns better)
-        offset = timedelta(minutes=quarter_last * 15)
-        mtime_role = "end"
+def resolve_srt_video_alignment(
+    video_path: Path, points: list[SrtPoint], video_duration_sec: float
+) -> tuple[datetime, timedelta] | None:
+    """Return the video UTC start and the SRT UTC offset if mtime is credible."""
+    if not points or video_duration_sec <= 0:
+        return None
+    try:
+        mtime = datetime.fromtimestamp(video_path.stat().st_mtime, tz=UTC)
+    except OSError:
+        return None
 
-    logger.info(
-        f"SRT timezone offset: {offset}, mtime_role={mtime_role} "
-        f"(first={points[0].dt.isoformat()}, last={points[-1].dt.isoformat()}, "
-        f"mtime={mtime_utc.isoformat()}, err_first={error_first:.1f}s, err_last={error_last:.1f}s)"
-    )
+    first, last = points[0], points[-1]
+    if first.cue_start is None or last.cue_start is None:
+        return None
+    duration = timedelta(seconds=video_duration_sec)
+    local_start_from_first = first.dt - first.cue_start
+    local_start_from_last = last.dt - last.cue_start
+    export_candidates = _mtime_offset_candidates(first.dt, last.dt, mtime)
+    _, export_quarters, export_role = min(export_candidates, key=lambda candidate: candidate[0])
 
-    return offset, mtime_role
+    # GPS may lock late or stop early. Use the cue timeline to test both mtime
+    # roles against recording boundaries, not only the first and last GPS fixes.
+    plausible = set()
+    for error, quarters, role in _mtime_offset_candidates(
+        local_start_from_first, local_start_from_first + duration, mtime
+    ):
+        valid_offset = quarters in KNOWN_FRACTIONAL_TZ_QUARTERS or (quarters % 4 == 0 and -48 <= quarters <= 56)
+        if error > 5 or not valid_offset:
+            continue
+        start = mtime if role == "start" else mtime - duration
+        offset = timedelta(minutes=15 * quarters)
+        local_start = start.replace(tzinfo=None) + offset
+        if abs((local_start - local_start_from_last).total_seconds()) <= 5:
+            plausible.add((quarters, role))
+
+    # Keep export's timing only if the cue timeline corroborates it and no
+    # different timezone also fits. A copied mtime can still look plausible.
+    if (export_quarters, export_role) not in plausible or any(q != export_quarters for q, _ in plausible):
+        return None
+    start = mtime if export_role == "start" else mtime - duration
+    return start, timedelta(minutes=15 * export_quarters)
 
 
 def srt_to_gpx_file(

@@ -64,6 +64,10 @@ UNIT_OPTIONS = {
 
 DEFAULT_GPX_MERGE_MODE = "OVERWRITE"
 
+# Signed fractional timezone offsets in 15-minute quarters. Whole-hour offsets
+# are valid from UTC-12 through UTC+14.
+KNOWN_FRACTIONAL_TZ_QUARTERS = frozenset({-38, -14, -10, 14, 18, 22, 23, 26, 35, 38, 42, 51, 55})
+
 # =============================================================================
 # GPS FILTER DEFAULTS
 # =============================================================================

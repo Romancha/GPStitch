@@ -1,12 +1,14 @@
 """Integration tests for DJI SRT telemetry: parsing, GPX conversion, and rendering."""
 
 import json
+import os
 import shlex
 import subprocess
 import sys
 import tempfile
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from xml.etree import ElementTree
 
 import pytest
@@ -227,13 +229,7 @@ class TestDjiSrtPreviewRender:
     def test_render_preview_dji_video_with_srt_auto_alignment(
         self, integration_test_dji_video, integration_test_dji_srt
     ):
-        """Render preview with DJI video + SRT and auto time alignment.
-
-        Regression test: auto alignment extracts creation_time (UTC) from video
-        metadata while SRT timestamps are naive local time. Without proper
-        timezone conversion, the time window has zero overlap with SRT data,
-        producing an empty framelist and IndexError.
-        """
+        """Preview aligns SRT automatically, even with a stale manual offset."""
         from gpstitch.services.renderer import render_preview
 
         png_bytes, width, height = render_preview(
@@ -241,13 +237,65 @@ class TestDjiSrtPreviewRender:
             layout="dji-drone-1920x1080",
             frame_time_ms=0,
             gpx_path=integration_test_dji_srt,
+            video_time_alignment="manual",
+            time_offset_seconds=30,
+        )
+        auto_png, _, _ = render_preview(
+            file_path=integration_test_dji_video,
+            layout="dji-drone-1920x1080",
+            frame_time_ms=0,
+            gpx_path=integration_test_dji_srt,
             video_time_alignment="auto",
         )
 
+        assert png_bytes == auto_png
         assert len(png_bytes) > 0
         assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
         assert width == 1920
         assert height == 1080
+
+    @pytest.mark.parametrize(
+        ("probe_error", "gps_delay_sec"),
+        [
+            (None, 0),
+            (ValueError("could not read video duration"), 0),
+            (KeyError("nb_frames"), 0),
+            (KeyError("nb_frames"), 30),
+            (IndexError("no metadata packets"), 30),
+        ],
+    )
+    def test_short_srt_preview_falls_back_to_relative_track(self, tmp_path, monkeypatch, probe_error, gps_delay_sec):
+        from gopro_overlay.ffmpeg_gopro import FFMPEGGoPro
+        from gopro_overlay.timeunits import timeunits
+
+        from gpstitch.services.renderer import _load_video_framemeta
+
+        start = datetime(2026, 2, 6, 12, 25, 23, tzinfo=UTC)
+        blocks = []
+        for index in range(30):
+            timestamp = start + timedelta(seconds=gps_delay_sec + index / 30)
+            cue_ms = round(index * 1000 / 30)
+            blocks.append(
+                f"{index + 1}\n00:00:{gps_delay_sec:02d},{cue_ms:03d} --> 00:00:{gps_delay_sec + 1:02d},000\n"
+                f"{timestamp:%Y-%m-%d %H:%M:%S.%f}\n[latitude: 51.22] [longitude: -0.57]"
+            )
+        track = tmp_path / "short.srt"
+        track.write_text("\n\n".join(blocks), encoding="utf-8")
+        video = tmp_path / "short.mp4"
+        video.touch()
+        mtime = start.timestamp() + 0.1  # The only 1 Hz sample precedes the mtime window.
+        os.utime(video, (mtime, mtime))
+
+        def find_recording(*_):
+            if probe_error is not None:
+                raise probe_error
+            return SimpleNamespace(video=SimpleNamespace(duration=timeunits(seconds=1)))
+
+        monkeypatch.setattr(FFMPEGGoPro, "find_recording", find_recording)
+        framemeta = _load_video_framemeta(video, track, "auto", 0, 10.0, 200.0)
+
+        assert len(framemeta) > 0
+        assert framemeta.min.millis() == gps_delay_sec * 1000
 
     def test_render_preview_srt_only(self, integration_test_dji_srt):
         """Render preview using SRT file as primary (overlay-only mode)."""
@@ -377,11 +425,10 @@ class TestDjiSrtTimeSyncAnalyze:
 
         assert result.video_start is not None
         assert result.video_duration_sec > 0
-        assert result.source in ("media-created", "file-created")
-        # Note: overlap may be None because video creation_time is UTC
-        # while SRT timestamps are local time (timezone mismatch).
-        # The key assertion is that analysis completes without crashing
-        # (previously failed with SystemExit when SRT was passed to load_external).
+        assert result.source == "mtime"
+        assert result.gps_start == "2025-07-23T07:21:39.692000+00:00"
+        assert result.gps_end is not None
+        assert result.overlap is not None
 
     def test_time_sync_analyze_srt_no_crash_on_system_exit(self):
         """Verify _calculate_overlap handles unsupported file types gracefully."""

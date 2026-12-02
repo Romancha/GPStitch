@@ -27,6 +27,7 @@ from gpstitch.constants import (
     DEFAULT_UNITS_DISTANCE,
     DEFAULT_UNITS_SPEED,
     DEFAULT_UNITS_TEMPERATURE,
+    KNOWN_FRACTIONAL_TZ_QUARTERS,
     MAX_SMOOTH_OVERLAY_FPS,
     OVERLAY_ONLY_SMOOTH_FPS,
     PYCAIRO_INSTALL_HINT,
@@ -664,30 +665,6 @@ def _get_gps_time_range(gps_path: Path) -> tuple[float, float] | None:
         return None
 
 
-# Known fractional (non-whole-hour) UTC offsets as signed 15-minute quarters.
-# Sign matters: UTC+5:45 (Nepal) exists but UTC-5:45 does not.
-# Whole-hour offsets (quarters % 4 == 0) are valid on both sides (UTC-12 to UTC+14).
-_KNOWN_FRACTIONAL_TZ_QUARTERS: frozenset[int] = frozenset(
-    {
-        # Negative (west of UTC)
-        -38,  # UTC-9:30  (Marquesas Islands)
-        -14,  # UTC-3:30  (Newfoundland Standard Time)
-        -10,  # UTC-2:30  (Newfoundland Daylight Time)
-        # Positive (east of UTC)
-        14,  # UTC+3:30  (Iran Standard Time)
-        18,  # UTC+4:30  (Afghanistan Time)
-        22,  # UTC+5:30  (India, Sri Lanka)
-        23,  # UTC+5:45  (Nepal)
-        26,  # UTC+6:30  (Myanmar, Cocos Islands)
-        35,  # UTC+8:45  (Eucla)
-        38,  # UTC+9:30  (Australian Central Standard Time)
-        42,  # UTC+10:30 (Lord Howe Island)
-        51,  # UTC+12:45 (Chatham Islands)
-        55,  # UTC+13:45 (Chatham Islands DST)
-    }
-)
-
-
 def _is_valid_tz_offset(quarters: int) -> bool:
     """Check if offset (in 15-min quarters) corresponds to a real timezone.
 
@@ -698,7 +675,7 @@ def _is_valid_tz_offset(quarters: int) -> bool:
     if camera_tz % 4 == 0:
         # Whole-hour: valid range is UTC-12 to UTC+14 (asymmetric)
         return -48 <= camera_tz <= 56
-    return camera_tz in _KNOWN_FRACTIONAL_TZ_QUARTERS
+    return camera_tz in KNOWN_FRACTIONAL_TZ_QUARTERS
 
 
 def _overlap_seconds(shifted_start: float, duration: float, gps_min: float, gps_max: float) -> float:
@@ -756,7 +733,7 @@ def _find_overlap_candidates(ct_ts: float, duration: float, gps_min: float, gps_
         if _overlap_seconds(shifted, duration, gps_min, gps_max) > 0:
             candidates.append(correction_sec)
     # Fractional offsets
-    for camera_q in _KNOWN_FRACTIONAL_TZ_QUARTERS:
+    for camera_q in KNOWN_FRACTIONAL_TZ_QUARTERS:
         correction_sec = -camera_q * 900
         shifted = ct_ts + correction_sec
         if _overlap_seconds(shifted, duration, gps_min, gps_max) > 0:
@@ -1313,6 +1290,40 @@ def _load_video_framemeta(
     from gopro_overlay.units import units
 
     ffmpeg_gopro = FFMPEGGoPro(FFMPEG())
+
+    if gpx_path and gpx_path.suffix.lower() == ".srt":
+        from gpstitch.services.srt_parser import (
+            calc_sample_rate,
+            estimate_srt_fps,
+            load_srt_timeseries,
+            parse_srt,
+            resolve_srt_video_alignment,
+        )
+
+        points = parse_srt(gpx_path)
+        sample_rate = calc_sample_rate(estimate_srt_fps(gpx_path, points=points), DEFAULT_GPS_TARGET_HZ)
+        timeseries = load_srt_timeseries(gpx_path, units, sample_rate, points=points)
+        _apply_timeseries_processing(timeseries)
+        try:
+            duration = ffmpeg_gopro.find_recording(file_path).video.duration
+            duration_sec = duration.millis() / 1000.0
+        except (Exception, SystemExit) as e:
+            # Duration is optional here; upstream can fail on incomplete probe data.
+            logger.debug("Could not probe duration for SRT preview: %s", e)
+        else:
+            alignment = resolve_srt_video_alignment(file_path, points, duration_sec)
+            if alignment is not None:
+                start, local_offset = alignment
+                start_local = start.replace(tzinfo=None) + local_offset
+                frames = timeseries_to_framemeta(timeseries, units, start_date=start_local, duration=duration)
+                if frames:
+                    return frames
+
+        # No usable absolute window, or it dropped every downsampled point.
+        # Cue positions still anchor the track to the start of the video.
+        first = min(points, key=lambda point: point.dt)
+        start_local = first.dt - first.cue_start if first.cue_start is not None else None
+        return timeseries_to_framemeta(timeseries, units, start_date=start_local)
 
     if gpx_path:
         # External GPS explicitly provided — prefer it over the video's embedded GPS.

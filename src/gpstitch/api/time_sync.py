@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from gopro_overlay.timeseries import Timeseries
 from pydantic import BaseModel, Field
 
 from gpstitch.models.schemas import FileRole
@@ -84,68 +85,74 @@ def _calculate_overlap(
     video_duration_sec: float,
     gpx_path: Path,
 ) -> OverlapInfo | None:
-    """Calculate overlap between video time range and GPX/FIT/SRT track."""
+    """Calculate overlap between video time range and a GPX/FIT track."""
+    from gopro_overlay.loading import load_external
     from gopro_overlay.units import units
 
     try:
-        if gpx_path.suffix.lower() == ".srt":
-            from gpstitch.services.srt_parser import (
-                calc_sample_rate,
-                estimate_srt_fps,
-                load_srt_timeseries,
-                parse_srt,
-            )
-
-            points = parse_srt(gpx_path)
-            source_hz = estimate_srt_fps(gpx_path, points=points)
-            sample_rate = calc_sample_rate(source_hz, 1)
-            timeseries = load_srt_timeseries(gpx_path, units, sample_rate, points=points)
-        else:
-            from gopro_overlay.loading import load_external
-
-            timeseries = load_external(gpx_path, units)
-        entries = timeseries.items()
-        if not entries:
-            return None
-
-        # Align timezone awareness to prevent TypeError on comparison
-        video_start = _align_timezone(video_start, timeseries)
-        video_end = video_start + datetime.timedelta(seconds=video_duration_sec)
-
-        # Filter entries within video time range
-        overlap_entries = [e for e in entries if e.dt is not None and video_start <= e.dt <= video_end]
-
-        if not overlap_entries:
-            return None
-
-        # Calculate total distance and speed
-        total_distance_m = 0.0
-        for i in range(1, len(overlap_entries)):
-            prev = overlap_entries[i - 1]
-            curr = overlap_entries[i]
-            if prev.point is not None and curr.point is not None:
-                total_distance_m += _haversine_distance(
-                    prev.point.lat,
-                    prev.point.lon,
-                    curr.point.lat,
-                    curr.point.lon,
-                )
-
-        # Calculate average speed
-        if len(overlap_entries) >= 2:
-            time_span = (overlap_entries[-1].dt - overlap_entries[0].dt).total_seconds()
-            avg_speed_kph = (total_distance_m / 1000) / (time_span / 3600) if time_span > 0 else 0.0
-        else:
-            avg_speed_kph = 0.0
-
-        return OverlapInfo(
-            points=len(overlap_entries),
-            distance_m=round(total_distance_m, 1),
-            avg_speed_kph=round(avg_speed_kph, 1),
-        )
-
+        timeseries = load_external(gpx_path, units)
+        return _summarize_overlap(timeseries, _align_timezone(video_start, timeseries), video_duration_sec)
     except (Exception, SystemExit) as e:
-        logger.warning(f"Failed to calculate overlap: {e}")
+        logger.warning("Failed to calculate overlap: %s", e)
+        return None
+
+
+def _summarize_overlap(
+    timeseries: Timeseries,
+    video_start: datetime.datetime,
+    video_duration_sec: float,
+) -> OverlapInfo | None:
+    """Summarize aligned telemetry points inside the video interval."""
+    video_end = video_start + datetime.timedelta(seconds=video_duration_sec)
+    entries = [e for e in timeseries.items() if e.dt is not None and video_start <= e.dt <= video_end]
+    if not entries:
+        return None
+
+    total_distance_m = 0.0
+    for prev, curr in zip(entries, entries[1:], strict=False):
+        if prev.point is not None and curr.point is not None:
+            total_distance_m += _haversine_distance(prev.point.lat, prev.point.lon, curr.point.lat, curr.point.lon)
+
+    time_span = (entries[-1].dt - entries[0].dt).total_seconds()
+    avg_speed_kph = total_distance_m * 3.6 / time_span if time_span > 0 else 0.0
+    return OverlapInfo(
+        points=len(entries),
+        distance_m=round(total_distance_m, 1),
+        avg_speed_kph=round(avg_speed_kph, 1),
+    )
+
+
+def _analyze_srt_track(
+    path: Path,
+    video_path: Path,
+    video_duration_sec: float,
+) -> tuple[datetime.datetime, OverlapInfo | None, datetime.datetime, datetime.datetime] | None:
+    """Return the automatic SRT alignment, overlap and full track bounds in UTC."""
+    from gopro_overlay.units import units
+
+    from gpstitch.services.srt_parser import (
+        calc_sample_rate,
+        estimate_srt_fps,
+        parse_srt,
+        resolve_srt_video_alignment,
+        srt_to_timeseries,
+    )
+
+    try:
+        points = parse_srt(path)
+        alignment = resolve_srt_video_alignment(video_path, points, video_duration_sec)
+        if alignment is None:
+            return None
+
+        start, local_offset = alignment
+        first = (min(p.dt for p in points) - local_offset).replace(tzinfo=datetime.UTC)
+        last = (max(p.dt for p in points) - local_offset).replace(tzinfo=datetime.UTC)
+        sample_rate = calc_sample_rate(estimate_srt_fps(path, points=points), 1)
+        timeseries = srt_to_timeseries(points, units, sample_rate)
+        overlap = _summarize_overlap(timeseries, start.replace(tzinfo=None) + local_offset, video_duration_sec)
+        return start, overlap, first, last
+    except (Exception, SystemExit) as e:
+        logger.warning("Failed to analyze SRT time range: %s", e)
         return None
 
 
@@ -244,20 +251,26 @@ def _analyze_sync(
         video_start = fstat.ctime
         source = "file-created"
 
-    # Apply offset
-    if time_offset_seconds:
-        video_start = video_start + datetime.timedelta(seconds=time_offset_seconds)
-
-    # Calculate overlap and GPS time range if available
     overlap = None
     gps_start_iso = None
     gps_end_iso = None
-    if gpx_path is not None:
-        overlap = _calculate_overlap(video_start, video_duration_sec, gpx_path)
-        gps_range = _get_gps_time_range(gpx_path)
-        if gps_range:
-            gps_start_iso = datetime.datetime.fromtimestamp(gps_range[0], tz=datetime.UTC).isoformat()
-            gps_end_iso = datetime.datetime.fromtimestamp(gps_range[1], tz=datetime.UTC).isoformat()
+    if gpx_path is not None and gpx_path.suffix.lower() == ".srt":
+        # DJI SRT sidecars use automatic recording alignment, as in final render.
+        srt_analysis = _analyze_srt_track(gpx_path, video_path, video_duration_sec)
+        if srt_analysis is not None:
+            video_start, overlap, first, last = srt_analysis
+            source = "mtime"
+            correction_reason = "Using DJI recording modification time"
+            gps_start_iso, gps_end_iso = first.isoformat(), last.isoformat()
+    else:
+        if time_offset_seconds:
+            video_start += datetime.timedelta(seconds=time_offset_seconds)
+        if gpx_path is not None:
+            overlap = _calculate_overlap(video_start, video_duration_sec, gpx_path)
+            gps_range = _get_gps_time_range(gpx_path)
+            if gps_range:
+                gps_start_iso = datetime.datetime.fromtimestamp(gps_range[0], tz=datetime.UTC).isoformat()
+                gps_end_iso = datetime.datetime.fromtimestamp(gps_range[1], tz=datetime.UTC).isoformat()
 
     return TimeSyncAnalyzeResponse(
         video_start=video_start.isoformat(),

@@ -10,6 +10,7 @@ from gpstitch.services.srt_parser import (
     estimate_tz_offset,
     get_srt_metadata,
     parse_srt,
+    resolve_srt_video_alignment,
     srt_to_gpx_file,
 )
 
@@ -96,8 +97,15 @@ class TestParseSrt:
         points = parse_srt(path)
         assert len(points) == 0
 
-    def test_extracts_camera_metrics(self, srt_file):
-        points = parse_srt(srt_file)
+    @pytest.mark.parametrize("separator", [":", " :"])
+    def test_extracts_camera_metrics(self, tmp_path, separator):
+        sample = SAMPLE_SRT
+        for field in ("iso", "shutter", "fnum", "ev", "focal_len", "ct"):
+            sample = sample.replace(f"[{field}:", f"[{field}{separator}")
+        path = tmp_path / "camera.srt"
+        path.write_text(sample, encoding="utf-8")
+        points = parse_srt(path)
+        assert len(points) == 3
         p = points[0]
         assert p.iso == 100
         assert p.shutter == pytest.approx(1.0 / 3200.0)
@@ -105,6 +113,25 @@ class TestParseSrt:
         assert p.ev == pytest.approx(0.0)
         assert p.focal_len == pytest.approx(24.0)
         assert p.ct == 5310
+
+    def test_invalid_optional_camera_metrics_do_not_discard_gps(self, tmp_path):
+        path = tmp_path / "camera.srt"
+        path.write_text(
+            SAMPLE_SRT.replace("[shutter: 1/3200.0]", "[shutter : 1/0]")
+            .replace("[fnum: 1.7]", "[fnum : ..]")
+            .replace("[ct: 5310]", f"[ct : {'9' * 310}]")
+            .replace("[focal_len: 24.00]", f"[focal_len : {'9' * 310}.0]"),
+            encoding="utf-8",
+        )
+
+        points = parse_srt(path)
+
+        assert len(points) == 3
+        assert points[0].shutter is None
+        assert points[0].fnum is None
+        assert points[0].ct is None
+        assert points[0].focal_len is None
+        assert points[0].iso == 100
 
     def test_camera_metrics_none_when_absent(self, tmp_path):
         srt_content = """\
@@ -142,6 +169,52 @@ no valid data here
         path.write_text(srt_content, encoding="utf-8")
         points = parse_srt(path)
         assert len(points) == 1
+
+
+def test_srt_mtime_with_two_plausible_timezones_is_ambiguous(srt_file, tmp_path):
+    points = parse_srt(srt_file)
+    points[-1].cue_start = timedelta(minutes=30, milliseconds=400)
+    points[-1].dt = points[0].dt + points[-1].cue_start
+    start = points[0].dt.replace(tzinfo=UTC) - timedelta(hours=5, minutes=30)
+    mtime = (start + timedelta(milliseconds=400)).timestamp()
+    video = tmp_path / "recording.mp4"
+    video.touch()
+    os.utime(video, (mtime, mtime))
+
+    assert resolve_srt_video_alignment(video, points, 1800.4) is None
+
+
+@pytest.mark.parametrize(("first_fix_minute", "last_fix_minute", "duration_minutes"), [(15, 19, 20), (10, 29, 30)])
+def test_late_gps_lock_is_not_a_recording_boundary(tmp_path, first_fix_minute, last_fix_minute, duration_minutes):
+    srt = tmp_path / "late.srt"
+    srt.write_text(
+        f"""\
+1
+00:00:00,000 --> 00:00:00,033
+2026-02-06 17:30:00.000
+[latitude: 0] [longitude: 0]
+
+2
+00:{first_fix_minute:02d}:00,000 --> 00:{first_fix_minute:02d}:00,033
+2026-02-06 17:{30 + first_fix_minute:02d}:00.000
+[latitude: 51.22] [longitude: -0.57]
+
+3
+00:{last_fix_minute:02d}:59,000 --> 00:{last_fix_minute:02d}:59,033
+2026-02-06 17:{30 + last_fix_minute:02d}:59.000
+[latitude: 51.23] [longitude: -0.57]
+""",
+        encoding="utf-8",
+    )
+    video = tmp_path / "late.mp4"
+    video.touch()
+    mtime = datetime(2026, 2, 6, 12, 0, tzinfo=UTC).timestamp()
+    os.utime(video, (mtime, mtime))
+
+    points = parse_srt(srt)
+    assert len(points) == 2
+    assert points[0].cue_start == timedelta(minutes=first_fix_minute)
+    assert resolve_srt_video_alignment(video, points, duration_minutes * 60) is None
 
 
 class TestGetSrtMetadata:

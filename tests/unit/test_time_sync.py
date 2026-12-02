@@ -1,11 +1,62 @@
 """Unit tests for time_sync API — _analyze_sync() source detection and tz_correction_hours."""
 
 import datetime
+import os
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from gpstitch.api.time_sync import _analyze_sync
 from gpstitch.services.renderer import CorrectionResult
+
+
+@pytest.mark.parametrize(
+    ("metadata_time", "mtime_delta", "manual_offset"),
+    [("local", 0, 0), (None, 0, 900), (None, 3 * 86400, 0), (None, 300, 0), (None, 1800, 0)],
+    ids=["misleading-metadata", "no-metadata-stale-offset", "copied-days-later", "unrelated-mtime", "invalid-zone"],
+)
+def test_srt_range_uses_full_track_and_recording_mtime(tmp_path, capsys, metadata_time, mtime_delta, manual_offset):
+    srt = tmp_path / "track.SRT"
+    srt.write_text(
+        """\
+1
+00:00:00,000 --> 00:00:00,033
+2026-02-06 18:10:23.000
+[latitude: 51.22] [longitude: -0.57]
+
+2
+00:00:00,033 --> 00:00:00,066
+2026-02-06 18:10:23.033
+[latitude: 51.23] [longitude: -0.57]
+""",
+        encoding="utf-8",
+    )
+    # The camera was in UTC+05:45 and the second point falls between 1 Hz samples.
+    recording_start = datetime.datetime(2026, 2, 6, 12, 25, 23, tzinfo=datetime.UTC)
+    creation_time = recording_start + datetime.timedelta(hours=5, minutes=45) if metadata_time else None
+    video = tmp_path / "video.mp4"
+    video.touch()
+    mtime = recording_start.timestamp() + mtime_delta
+    os.utime(video, (mtime, mtime))
+    with (
+        patch("gpstitch.api.time_sync._get_video_duration", return_value=3.0),
+        patch("gpstitch.api.time_sync._extract_creation_time", return_value=creation_time),
+    ):
+        result = _analyze_sync(video, manual_offset, srt)
+
+    assert "Don't recognise filetype" not in capsys.readouterr().err
+    if mtime_delta:
+        assert result.gps_start is None
+        assert result.gps_end is None
+        assert result.overlap is None
+    else:
+        assert result.source == "mtime"
+        assert result.gps_start == "2026-02-06T12:25:23+00:00"
+        assert result.gps_end == "2026-02-06T12:25:23.033000+00:00"
+        assert result.video_start == recording_start.isoformat()
+        assert result.overlap is not None
+        assert result.overlap.points == 1
 
 
 class TestAnalyzeSyncTzCorrection:
