@@ -14,6 +14,7 @@ class UnifiedApp {
         this.previewDebouncer = new PreviewDebouncer(500);
         this._timeSyncAbortController = null;
         this._fontsLoading = null; // In-flight font list request
+        this._autoLayoutPending = false;
 
         // DOM elements
         this.fileContextEl = document.getElementById('file-context');
@@ -89,6 +90,8 @@ class UnifiedApp {
         const layoutsResponse = await fetch('/api/layouts');
         const layoutsData = await layoutsResponse.json();
         const cairoAvailable = layoutsData.cairo_available || false;
+        this._builtinLayoutNames = new Set(layoutsData.layouts.map(layout => layout.name));
+        this._availableLayouts = layoutsData.layouts.filter(layout => !layout.requires_cairo || cairoAvailable);
         this._populateSelect(this.layoutSelect, layoutsData.layouts.map(l => ({
             value: l.name,
             label: l.requires_cairo && !cairoAvailable
@@ -324,7 +327,7 @@ class UnifiedApp {
         this.renderModal = new RenderModal(this.state);
 
         // Batch Render Modal
-        this.batchRenderModal = new BatchRenderModal(this.state);
+        this.batchRenderModal = new BatchRenderModal(this.state, this._builtinLayoutNames);
     }
 
     /**
@@ -418,7 +421,9 @@ class UnifiedApp {
         }
 
         // Session changes
-        this.state.on('session:changed', () => {
+        this.state.on('session:changed', ({ restored }) => {
+            this._autoLayoutPending = !restored;
+            this._autoSelectLayoutForVideo();
             this._updateFileContext();
             this._requestPreview();
             this._analyzeTimeSync();
@@ -445,6 +450,7 @@ class UnifiedApp {
         });
 
         this.state.on('session:cleared', () => {
+            this._autoLayoutPending = false;
             // Abort any in-flight time sync request so stale responses
             // don't overwrite the cleared timeSyncInfo
             if (this._timeSyncAbortController) {
@@ -466,7 +472,8 @@ class UnifiedApp {
         });
 
         // Mode changes
-        this.state.on('mode:changed', ({ mode }) => {
+        this.state.on('mode:changed', () => {
+            this._autoSelectLayoutForVideo();
             // When switching modes, request preview if we have a valid session
             if (this.state.hasValidSession()) {
                 // Small delay to let the UI update first
@@ -592,7 +599,7 @@ class UnifiedApp {
             const response = await fetch(`/api/session/${savedSessionId}`);
             if (response.ok) {
                 const data = await response.json();
-                this.state.setSession(savedSessionId, data);
+                this.state.setSession(savedSessionId, data, { restored: true });
                 this.showStatus('Session restored');
             } else {
                 // Session not found on server - clear completely
@@ -662,6 +669,33 @@ class UnifiedApp {
 
     _hideFileContext() {
         this.fileContextEl.classList.add('hidden');
+    }
+
+    /**
+     * Match Quick Mode's pixel-based layout once per video load, without
+     * changing a restored or manually selected layout on later UI events.
+     */
+    _autoSelectLayoutForVideo() {
+        if (!this._autoLayoutPending || this.state.mode !== 'quick') return;
+        this._autoLayoutPending = false;
+
+        const video = this.state.getPrimaryFile()?.video_metadata;
+        if (!video?.width || !video?.height) return;
+
+        const matches = this._availableLayouts.filter(layout => layout.width === video.width && layout.height === video.height);
+        const current = this.state.quickConfig.layout;
+        if (matches.length === 0 || matches.some(layout => layout.name === current)) return;
+
+        // Keep the layout family and variant (e.g. moto_1080_2bars → moto_2160_2bars).
+        const family = name => name.replace(/\d{3,4}(x\d{3,4})?/, '');
+        const isSrt = this.state.getSecondaryFile()?.file_type === 'srt';
+        const pick = matches.find(layout => family(layout.name) === family(current))
+            || (isSrt && matches.find(layout => layout.name.startsWith('dji-drone-')))
+            || matches.find(layout => layout.name.startsWith('default-'))
+            || matches[0];
+
+        this.layoutSelect.value = pick.name;
+        this.state.updateQuickConfig({ layout: pick.name });
     }
 
     /**

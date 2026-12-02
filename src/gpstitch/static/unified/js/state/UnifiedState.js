@@ -78,8 +78,11 @@ class UnifiedState {
         const savedQuickConfig = localStorage.getItem('gopro_unified_quick_config');
         if (savedQuickConfig) {
             try {
-                const parsed = JSON.parse(savedQuickConfig);
-                this.quickConfig = { ...this.quickConfig, ...parsed };
+                const { layout, ...savedConfig } = JSON.parse(savedQuickConfig) ?? {};
+                this.quickConfig = { ...this.quickConfig, ...savedConfig };
+                if (typeof layout === 'string' && layout.trim()) {
+                    this.quickConfig.layout = layout;
+                }
                 // Migrate old time alignment values to new format
                 const oldValues = ['file-created', 'file-modified', 'file-accessed', null, ''];
                 if (oldValues.includes(this.quickConfig.videoTimeAlignment)) {
@@ -109,8 +112,10 @@ class UnifiedState {
      * Set session after file upload
      * @param {string} sessionId
      * @param {Object} responseData - UploadResponse with files array
+     * @param {Object} [options]
+     * @param {boolean} [options.restored] - Whether this is an existing session restored on startup
      */
-    setSession(sessionId, responseData) {
+    setSession(sessionId, responseData, { restored = false } = {}) {
         this.sessionId = sessionId;
         this.files = responseData.files || [];
         this.isSessionValid = true;
@@ -129,7 +134,7 @@ class UnifiedState {
         // Save to localStorage
         localStorage.setItem('gopro_editor_session_id', sessionId);
 
-        this.emit('session:changed', { sessionId, files: this.files });
+        this.emit('session:changed', { sessionId, files: this.files, restored });
         this.emit('timeline:changed', {
             duration: this.duration,
             currentTime: this.currentFrameTimeMs
@@ -285,8 +290,12 @@ class UnifiedState {
     updateQuickConfig(updates) {
         this.quickConfig = { ...this.quickConfig, ...updates };
 
-        // Save to localStorage
-        localStorage.setItem('gopro_unified_quick_config', JSON.stringify(this.quickConfig));
+        // Persistence is optional; the current session can use the in-memory config.
+        try {
+            localStorage.setItem('gopro_unified_quick_config', JSON.stringify(this.quickConfig));
+        } catch (error) {
+            console.warn('Failed to save Quick Mode settings:', error);
+        }
 
         this.emit('quickConfig:changed', { config: this.quickConfig, updates });
     }

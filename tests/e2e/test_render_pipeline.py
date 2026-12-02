@@ -115,11 +115,11 @@ class TestGoproRenderPipeline:
             gps_badge = app_page.locator(".gps-badge")
             expect(gps_badge).to_be_visible(timeout=3000)
 
-            # Verify preview generated
+            # Verify the matched 4K layout and wait for its asynchronous preview.
+            expect(app_page.locator("#layout-select")).to_have_value("default-3840x2160")
             preview_img = app_page.locator("#preview-image")
+            expect(preview_img).to_have_attribute("src", re.compile(r"^data:image/png;base64,.+"), timeout=15_000)
             expect(preview_img).to_be_visible()
-            src = preview_img.get_attribute("src")
-            assert src and len(src) > 100, "Preview image should have base64 data"
 
             # Render
             status = _start_render_and_wait(app_page, timeout_ms=120000)

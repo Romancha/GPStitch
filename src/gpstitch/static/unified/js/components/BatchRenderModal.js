@@ -4,8 +4,9 @@
  */
 
 class BatchRenderModal {
-    constructor(state) {
+    constructor(state, builtinLayoutNames) {
         this.state = state;
+        this.builtinLayoutNames = builtinLayoutNames;
         this.isOpen = false;
         this.batchId = null;
         this.jobIds = [];
@@ -327,7 +328,7 @@ class BatchRenderModal {
      * Check if layout is a predefined one (not custom template)
      */
     _isPredefinedLayout(layout) {
-        return layout.startsWith('default-') || layout.startsWith('speed-awareness');
+        return this.builtinLayoutNames.has(layout) || layout.startsWith('default-') || layout.startsWith('speed-awareness');
     }
 
     /**

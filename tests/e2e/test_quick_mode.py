@@ -191,10 +191,12 @@ class TestRealFileLoadingAndPreview:
         expect(video_input).to_be_visible()
         video_input.fill(str(test_video_path))
 
-        # Click Load button
+        # The first preview should already use the selected 4K layout.
         load_btn = app_page.locator("#video-load-btn")
-        expect(load_btn).to_be_visible()
-        load_btn.click()
+        with app_page.expect_response("**/api/preview", timeout=_PREVIEW_TIMEOUT_MS) as preview_response:
+            load_btn.click()
+        assert preview_response.value.ok
+        assert preview_response.value.request.post_data_json["layout"] == "default-3840x2160"
 
         # Verify file context appears in header after metadata extraction
         file_context = app_page.locator("#file-context")
@@ -204,8 +206,8 @@ class TestRealFileLoadingAndPreview:
         # Verify video metadata is displayed in file context details
         file_details = app_page.locator(".file-context-details")
         expect(file_details).to_be_visible()
-        # Should show resolution like "3840x2160" or similar
-        expect(file_details).to_contain_text(re.compile(r"\d+x\d+"))
+        expect(file_details).to_contain_text("3840x2160")
+        expect(app_page.locator("#layout-select")).to_have_value("default-3840x2160")
         # Should show FPS
         expect(file_details).to_contain_text("FPS")
 
@@ -227,6 +229,77 @@ class TestRealFileLoadingAndPreview:
         duration_display = app_page.locator("#timeline-duration")
         expect(duration_display).to_be_visible()
         expect(duration_display).to_contain_text(re.compile(r"\d{2}:\d{2}"))
+
+    def test_recovers_from_null_saved_layout_on_load(self, app_page: Page, test_video_path: Path):
+        app_page.evaluate("localStorage.setItem('gopro_unified_quick_config', JSON.stringify({layout: null}))")
+        app_page.reload()
+
+        app_page.locator("#video-path-input").fill(str(test_video_path))
+        app_page.locator("#video-load-btn").click()
+
+        expect(app_page.locator("#file-context")).to_be_visible()
+        expect(app_page.locator("#layout-select")).to_have_value("default-3840x2160")
+        expect(app_page.locator("#preview-image")).to_have_attribute("src", _PREVIEW_SRC, timeout=_PREVIEW_TIMEOUT_MS)
+
+    def test_loads_video_when_quick_config_cannot_be_saved(self, app_page: Page, test_video_path: Path):
+        # Only the preference write fails; the session ID can still be saved.
+        app_page.evaluate("""() => {
+            const storage = window.localStorage;
+            Object.defineProperty(window, 'localStorage', {
+                configurable: true,
+                value: {
+                    getItem: storage.getItem.bind(storage),
+                    setItem(key, value) {
+                        if (key === 'gopro_unified_quick_config') {
+                            throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+                        }
+                        storage.setItem(key, value);
+                    },
+                },
+            });
+        }""")
+
+        app_page.locator("#video-path-input").fill(str(test_video_path))
+        app_page.locator("#video-load-btn").click()
+
+        expect(app_page.locator("#file-context")).to_be_visible()
+        expect(app_page.locator("#layout-select")).to_have_value("default-3840x2160")
+        expect(app_page.locator("#preview-image")).to_have_attribute("src", _PREVIEW_SRC, timeout=_PREVIEW_TIMEOUT_MS)
+        assert app_page.evaluate("localStorage.getItem('gopro_editor_session_id')")
+        assert app_page.evaluate("localStorage.getItem('gopro_unified_quick_config')") is None
+
+    def test_keeps_manual_layout_when_seeking_and_restoring(self, app_page: Page, test_video_path: Path):
+        app_page.locator("#auto-preview").uncheck()
+        layout = app_page.locator("#layout-select")
+        app_page.locator("#video-path-input").fill(str(test_video_path))
+        app_page.locator("#video-load-btn").click()
+        expect(layout).to_have_value("default-3840x2160")
+
+        layout.select_option("default-1920x1080")
+        app_page.locator('.timeline-quick-btn[data-percent="25"]').click()
+        expect(app_page.locator("#timeline-playhead")).to_have_attribute("style", re.compile(r"left:\s*25%"))
+        expect(layout).to_have_value("default-1920x1080")
+
+        app_page.reload()
+        expect(app_page.locator("#file-context")).to_be_visible()
+        expect(layout).to_have_value("default-1920x1080")
+
+    def test_matches_layout_variant_and_keeps_it_when_no_size_matches(self, app_page: Page, test_video_path: Path):
+        app_page.locator("#auto-preview").uncheck()
+        layout = app_page.locator("#layout-select")
+        layout.select_option("moto_1080_2bars")
+        video_input = app_page.locator("#video-path-input")
+        load_btn = app_page.locator("#video-load-btn")
+        video_input.fill(str(test_video_path))
+        load_btn.click()
+        expect(layout).to_have_value("moto_2160_2bars")
+
+        # No built-in layout is 640×360. Loading this video must keep the selection.
+        app_page.locator("#video-file-info .file-clear-btn").click()
+        video_input.fill(str(test_video_path.with_name("viofo_freegps_fixture.MP4")))
+        load_btn.click()
+        expect(app_page.locator(".file-resolution")).to_have_text("640x360")
+        expect(layout).to_have_value("moto_2160_2bars")
 
     def test_timeline_scrubbing_updates_preview(self, app_page: Page, test_video_path: Path):
         """Test that moving timeline updates preview frame."""

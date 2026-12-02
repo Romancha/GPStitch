@@ -29,6 +29,58 @@ class TestBatchRenderUI:
         modal_title = modal.locator("#batch-modal-title")
         expect(modal_title).to_have_text("Batch Render")
 
+    def test_batch_submits_auto_selected_dji_layout_as_builtin(self, app_page: Page):
+        layout_name = "dji-drone-2720x1530"
+        video_path = "/videos/dji.mp4"
+        app_page.locator("#auto-preview").uncheck()
+        app_page.route(
+            "**/api/local-file",
+            lambda route: route.fulfill(
+                json={
+                    "session_id": "dji-layout-test",
+                    "files": [
+                        {
+                            "role": "primary",
+                            "file_type": "video",
+                            "filename": "dji.mp4",
+                            "file_path": video_path,
+                            "video_metadata": {"width": 2720, "height": 1530, "duration_seconds": 3},
+                        },
+                        {
+                            "role": "secondary",
+                            "file_type": "srt",
+                            "filename": "dji.srt",
+                            "file_path": "/videos/dji.srt",
+                        },
+                    ],
+                }
+            ),
+        )
+        app_page.route(
+            f"**/api/templates/{layout_name}/path",
+            lambda route: route.fulfill(status=404, json={"detail": "No custom template with that name"}),
+        )
+        app_page.route(
+            "**/api/render/batch",
+            lambda route: route.fulfill(json={"batch_id": "batch-test", "total_jobs": 1, "job_ids": ["job-test"]}),
+        )
+
+        app_page.locator("#video-path-input").fill(video_path)
+        app_page.locator("#video-load-btn").click()
+        expect(app_page.locator("#layout-select")).to_have_value(layout_name)
+
+        app_page.locator("#btn-batch-render").click()
+        app_page.locator("#batch-pre-checks").uncheck()
+        app_page.locator("#batch-files-input").fill(video_path)
+        with app_page.expect_request(
+            lambda request: request.url.endswith(("/api/render/batch", f"/api/templates/{layout_name}/path"))
+        ) as submitted:
+            app_page.locator("#batch-start-btn").click()
+
+        assert submitted.value.url.endswith("/api/render/batch")
+        assert submitted.value.post_data_json["layout"] == layout_name
+        assert submitted.value.post_data_json["layout_xml_path"] is None
+
     def test_batch_modal_has_file_input(self, app_page: Page):
         """Test that batch modal has file paths textarea."""
         app_page.locator("#btn-batch-render").click()
