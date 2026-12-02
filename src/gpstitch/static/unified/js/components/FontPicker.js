@@ -98,12 +98,12 @@ class FontPicker {
     /**
      * Set the list of installed fonts (from /api/options/fonts). Call setValue
      * afterwards to match the current selection against the list. An open list is
-     * re-rendered in place, keeping the search text.
+     * re-rendered in place, keeping the search text and active choice.
      */
     setFonts(fonts) {
         this.fonts = fonts;
         this.loadFailed = false;
-        if (this.isOpen()) this._renderList();
+        if (this.isOpen()) this._renderList({ preserveActive: true });
     }
 
     /**
@@ -112,7 +112,7 @@ class FontPicker {
      */
     setLoadFailed() {
         this.loadFailed = true;
-        if (this.isOpen()) this._renderList();
+        if (this.isOpen()) this._renderList({ preserveActive: true });
     }
 
     /**
@@ -210,7 +210,8 @@ class FontPicker {
         return img;
     }
 
-    _renderList() {
+    _renderList({ preserveActive = false } = {}) {
+        const activeFont = preserveActive ? this._rows[this._activeIndex]?.font : undefined;
         const terms = this.searchInput.value.toLowerCase().split(/\s+/).filter(Boolean);
         this._rows = [];
         this.list.replaceChildren();
@@ -248,9 +249,12 @@ class FontPicker {
             this._addNote('font-picker-message', 'No fonts match');
         }
 
-        // Start on the current selection when it's in the list, else on the first row
+        // A refresh can reorder rows between ArrowDown and Enter. Keep the
+        // same face (or Auto), not the old row number.
+        const activeRow = this._rows.findIndex(({ font }) =>
+            font === activeFont || (font && activeFont && FontPicker._sameFont(font, activeFont)));
         const selectedRow = this._rows.findIndex(row => this._isSelected(row.font));
-        this._setActive(selectedRow >= 0 ? selectedRow : 0, { scroll: true });
+        this._setActive(activeRow >= 0 ? activeRow : Math.max(0, selectedRow), { scroll: true });
     }
 
     _isSelected(font) {

@@ -14,7 +14,7 @@ GOPRO_VIDEO = Path(__file__).parent.parent / "fixtures" / "videos" / "raw_gopro_
 
 @pytest.fixture
 def font_files(tmp_path) -> dict[str, str]:
-    return {name: str(install_sample_font(tmp_path / name)) for name in ("Alpha.ttf", "Beta.ttf")}
+    return {name: str(install_sample_font(tmp_path / name)) for name in ("Alpha.ttf", "AlphaBold.ttf", "Beta.ttf")}
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def installed_fonts(font_files: dict[str, str]) -> list[dict]:
     """Fonts the mocked /api/options/fonts returns; tests may add to it."""
     return [
         {"id": "a1", "path": font_files["Alpha.ttf"], "index": 0, "family": "Alpha Sans", "style": "Regular"},
-        {"id": "a2", "path": font_files["Alpha.ttf"], "index": 0, "family": "Alpha Sans", "style": "Bold"},
+        {"id": "a2", "path": font_files["AlphaBold.ttf"], "index": 0, "family": "Alpha Sans", "style": "Bold"},
         {"id": "b1", "path": font_files["Beta.ttf"], "index": 0, "family": "Beta Mono", "style": "Regular"},
     ]
 
@@ -88,22 +88,41 @@ class TestFontPicker:
         picker_page.locator(".font-picker-search").fill("zzz")
         expect(picker_page.locator(".font-picker-message")).to_have_text("No fonts match")
 
-    def test_pick_with_keyboard_and_survives_reload(self, picker_page: Page, font_files: dict[str, str]):
-        picker_page.locator("#font-picker-trigger").click()
-        picker_page.locator(".font-picker-search").fill("alpha")
-        picker_page.keyboard.press("ArrowDown")
-        picker_page.keyboard.press("Enter")
+    def test_pick_with_keyboard_and_survives_reload(
+        self, picker_page: Page, font_files: dict[str, str], installed_fonts: list[dict]
+    ):
+        fonts_url = "**/api/options/fonts"
+        pending: list[Route] = []
+        picker_page.route(fonts_url, lambda route: pending.append(route), times=1)
+
+        trigger = picker_page.locator("#font-picker-trigger")
+        search = picker_page.locator(".font-picker-search")
+        options = picker_page.locator(".font-picker-option")
+        active = picker_page.locator(".font-picker-option.active")
+        trigger.click()
+        search.fill("alpha")
+        expect(options).to_have_count(2)
+        search.press("ArrowDown")
+        expect(active).to_have_attribute("data-style", "Bold")
+
+        # Complete the refresh between ArrowDown and Enter. An additional match
+        # comes first, so preserving the row number would select the wrong font too.
+        refreshed_fonts = [{**installed_fonts[2], "family": "Alpha Mono"}, *installed_fonts[:2]]
+        assert len(pending) == 1
+        pending[0].fulfill(json={"fonts": refreshed_fonts})
+        expect(options).to_have_count(3)
+        expect(active).to_have_attribute("data-style", "Bold")
+        search.press("Enter")
 
         expect(picker_page.locator(".font-picker-popover")).to_be_hidden()
-        expect(picker_page.locator("#font-picker-trigger")).to_contain_text("Alpha Sans")
-        expect(picker_page.locator("#font-picker-trigger")).to_contain_text("Bold")
+        expect(trigger).to_contain_text("Alpha Sans")
+        expect(trigger).to_contain_text("Bold")
         config = _quick_config(picker_page)
-        assert (config["font"], config["fontIndex"]) == (font_files["Alpha.ttf"], 0)
+        assert (config["font"], config["fontIndex"]) == (font_files["AlphaBold.ttf"], 0)
 
         picker_page.reload()
-        picker_page.wait_for_load_state("networkidle")
-
-        expect(picker_page.locator("#font-picker-trigger")).to_contain_text("Alpha Sans")
+        expect(trigger).to_contain_text("Alpha Sans")
+        expect(trigger).to_contain_text("Bold")
 
     def test_recent_fonts_listed_first(self, picker_page: Page):
         _pick(picker_page, "beta")
