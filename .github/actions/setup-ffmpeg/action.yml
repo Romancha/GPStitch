@@ -1,28 +1,26 @@
 name: Set up FFmpeg
-description: >
-  Install a pinned FFmpeg release branch from BtbN/FFmpeg-Builds, so CI tests the
-  same major version users run. The build is the branch's rolling latest (patch
-  releases only); bump `version` deliberately when moving to a new major.
-
-inputs:
-  version:
-    description: FFmpeg release branch, e.g. "9.0"
-    default: "9.0"
+description: Install a checksum-pinned FFmpeg build for the Ubuntu x64 CI runners.
 
 runs:
   using: composite
   steps:
-    - name: Install FFmpeg ${{ inputs.version }}
+    - name: Install FFmpeg 9.1
       shell: bash
-      env:
-        FFMPEG_VERSION: ${{ inputs.version }}
       run: |
-        name="ffmpeg-n${FFMPEG_VERSION}-latest-linux64-gpl-${FFMPEG_VERSION}"
-        curl -fsSL --retry 3 \
-          "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/${name}.tar.xz" \
-          | tar -xJ -C "$RUNNER_TEMP"
+        # BtbN retains month-end builds for two years, unlike daily or rolling builds.
+        # Refresh the tag, archive name, and SHA-256 together before November 2028.
+        tag="autobuild-2026-11-30-12-45"
+        name="ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1"
+        sha256="1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173"
+        archive="$RUNNER_TEMP/${name}.tar.xz"
+        curl -fsSL --retry 3 -o "$archive" \
+          "https://github.com/BtbN/FFmpeg-Builds/releases/download/${tag}/${name}.tar.xz"
+        printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --strict
+        tar -xJf "$archive" -C "$RUNNER_TEMP"
         echo "$RUNNER_TEMP/${name}/bin" >> "$GITHUB_PATH"
 
     - name: Show FFmpeg version
       shell: bash
-      run: ffmpeg -version | head -1 && ffprobe -version | head -1
+      run: |
+        ffmpeg -version | awk 'NR == 1 {print}'
+        ffprobe -version | awk 'NR == 1 {print}'
