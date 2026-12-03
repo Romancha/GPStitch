@@ -15,6 +15,7 @@ class ModeToggle {
         this.advancedToolbar = document.getElementById('advanced-toolbar');
         this.widgetPaletteContainer = document.getElementById('widget-palette-container');
         this.configPanel = document.getElementById('config-panel');
+        this.excludeWidgetsGroup = document.getElementById('exclude-widgets-group');
         this.propertiesPanel = document.getElementById('properties-panel');
         this.layersPanel = document.getElementById('layers-panel');
         this.previewContainer = document.getElementById('preview-container');
@@ -96,6 +97,11 @@ class ModeToggle {
             this.widgetPaletteContainer.style.display = 'none';
         }
 
+        // Show Overlay Widgets control (Quick Mode only)
+        if (this.excludeWidgetsGroup) {
+            this.excludeWidgetsGroup.style.display = '';
+        }
+
         // Remove canvas-active class to restore centering for quick mode
         if (this.previewViewport) {
             this.previewViewport.classList.remove('canvas-active');
@@ -150,6 +156,12 @@ class ModeToggle {
         if (this.widgetPaletteContainer) {
             this.widgetPaletteContainer.style.display = 'block';
         }
+
+        // Hide Overlay Widgets control and close popover in Advanced Mode
+        if (this.excludeWidgetsGroup) {
+            this.excludeWidgetsGroup.style.display = 'none';
+        }
+        window.app?.widgetExcludePicker?.close();
 
         // Add canvas-active class to disable centering and let canvas-viewport handle scroll
         if (this.previewViewport) {

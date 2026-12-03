@@ -32,6 +32,8 @@ class UnifiedState {
             // Overlay font file path + face index within a .ttc (null = auto-detect)
             font: null,
             fontIndex: 0,
+            // Excluded named layout widgets (Quick Mode only)
+            exclude: [],
             // GPX/FIT options
             gpxMergeMode: 'OVERWRITE',
             videoTimeAlignment: 'auto',
@@ -59,6 +61,25 @@ class UnifiedState {
 
         // Initialize from localStorage
         this._restoreFromStorage();
+    }
+
+    /**
+     * Sanitize an excluded widget names array (non-empty strings without leading '-' or whitespace, deduplicated).
+     */
+    static _sanitizeExclude(value) {
+        if (!Array.isArray(value)) return [];
+        const seen = new Set();
+        const result = [];
+        for (const item of value) {
+            if (typeof item !== 'string') continue;
+            const name = item.trim();
+            if (!name || name.startsWith('-') || /\s/.test(name)) continue;
+            if (!seen.has(name)) {
+                seen.add(name);
+                result.push(name);
+            }
+        }
+        return result;
     }
 
     /**
@@ -92,6 +113,7 @@ class UnifiedState {
                 console.warn('Failed to parse saved quick config:', e);
             }
         }
+        this.quickConfig.exclude = UnifiedState._sanitizeExclude(this.quickConfig.exclude);
 
         const savedAutoPreview = localStorage.getItem('gopro_unified_auto_preview');
         if (savedAutoPreview !== null) {
@@ -288,7 +310,10 @@ class UnifiedState {
      * Update quick mode config
      */
     updateQuickConfig(updates) {
-        this.quickConfig = { ...this.quickConfig, ...updates };
+        const sanitizedUpdates = 'exclude' in updates
+            ? { ...updates, exclude: UnifiedState._sanitizeExclude(updates.exclude) }
+            : updates;
+        this.quickConfig = { ...this.quickConfig, ...sanitizedUpdates };
 
         // Persistence is optional; the current session can use the in-memory config.
         try {
@@ -297,7 +322,7 @@ class UnifiedState {
             console.warn('Failed to save Quick Mode settings:', error);
         }
 
-        this.emit('quickConfig:changed', { config: this.quickConfig, updates });
+        this.emit('quickConfig:changed', { config: this.quickConfig, updates: sanitizedUpdates });
     }
 
     /**
@@ -346,6 +371,7 @@ class UnifiedState {
 
         if (this.mode === 'quick') {
             config.layout = this.quickConfig.layout;
+            config.exclude = [...this.quickConfig.exclude];
         } else {
             config.layout = this.editor.layout;
         }

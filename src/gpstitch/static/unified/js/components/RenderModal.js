@@ -164,7 +164,8 @@ class RenderModal {
                 ffmpeg_profile: this.state.quickConfig.ffmpegProfile || null,
                 gps_dop_max: this.state.quickConfig.gpsDopMax || 20,
                 gps_speed_max: this.state.quickConfig.gpsSpeedMax || 200,
-                smooth_animation: this.state.quickConfig.smoothAnimation === true
+                smooth_animation: this.state.quickConfig.smoothAnimation === true,
+                exclude: window.app?.getEffectiveExcludedWidgets?.() ?? []
             };
 
             // Determine output file path for checking

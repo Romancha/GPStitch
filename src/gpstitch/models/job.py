@@ -14,7 +14,7 @@ from gpstitch.constants import (
     DEFAULT_UNITS_SPEED,
     DEFAULT_UNITS_TEMPERATURE,
 )
-from gpstitch.models.schemas import FontSelection
+from gpstitch.models.schemas import FontSelection, WidgetExclusion
 
 
 class JobStatus(StrEnum):
@@ -43,7 +43,7 @@ def migrate_video_time_alignment(value: str | None) -> str:
     return value
 
 
-class RenderJobConfig(FontSelection):
+class RenderJobConfig(FontSelection, WidgetExclusion):
     """Configuration for a render job."""
 
     session_id: str

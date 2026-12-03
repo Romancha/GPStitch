@@ -15,6 +15,7 @@ class UnifiedApp {
         this._timeSyncAbortController = null;
         this._fontsLoading = null; // In-flight font list request
         this._autoLayoutPending = false;
+        this._layoutsByName = new Map();
 
         // DOM elements
         this.fileContextEl = document.getElementById('file-context');
@@ -38,6 +39,12 @@ class UnifiedApp {
             // Refetch on open so fonts installed while the app is open show up
             onOpen: () => this._loadFonts(),
         });
+        const excludePickerEl = document.getElementById('exclude-widgets-picker');
+        this.widgetExcludePicker = excludePickerEl && window.WidgetExcludePicker
+            ? new WidgetExcludePicker(excludePickerEl, {
+                onChange: (excluded) => this._handleExcludeWidgetsChange(excluded),
+            })
+            : null;
         this.ffmpegProfileSelect = document.getElementById('ffmpeg-profile');
         this.ffmpegProfileHint = document.getElementById('ffmpeg-profile-hint');
         this.smoothAnimationCheckbox = document.getElementById('smooth-animation');
@@ -90,6 +97,7 @@ class UnifiedApp {
         const layoutsResponse = await fetch('/api/layouts');
         const layoutsData = await layoutsResponse.json();
         const cairoAvailable = layoutsData.cairo_available || false;
+        this._layoutsByName = new Map(layoutsData.layouts.map(layout => [layout.name, layout]));
         this._builtinLayoutNames = new Set(layoutsData.layouts.map(layout => layout.name));
         this._availableLayouts = layoutsData.layouts.filter(layout => !layout.requires_cairo || cairoAvailable);
         this._populateSelect(this.layoutSelect, layoutsData.layouts.map(l => ({
@@ -99,6 +107,7 @@ class UnifiedApp {
                 : `${l.display_name} (${l.width}x${l.height})`,
             disabled: l.requires_cairo && !cairoAvailable,
         })), this.state.quickConfig.layout);
+        this._syncWidgetExcludePicker();
 
         // Load units
         const unitsResponse = await fetch('/api/options/units');
@@ -178,6 +187,39 @@ class UnifiedApp {
         // Font applies to both modes; each request is a no-op outside its own mode
         this._requestPreview();
         this._requestPreviewForAdvanced();
+    }
+
+    _getActiveQuickLayoutInfo() {
+        return this._layoutsByName.get(this.state.quickConfig.layout)
+            || this._layoutsByName.get(this.layoutSelect?.value)
+            || null;
+    }
+
+    _syncWidgetExcludePicker() {
+        if (!this.widgetExcludePicker) return;
+        const components = this._getActiveQuickLayoutInfo()?.components || [];
+        this.widgetExcludePicker.setLayoutComponents(components, this.state.quickConfig.exclude);
+    }
+
+    _handleExcludeWidgetsChange(excluded) {
+        this.state.updateQuickConfig({ exclude: excluded });
+        this._requestPreview();
+    }
+
+    /**
+     * Return excluded widget names applicable to the active Quick Mode layout
+     * (in layout XML order). Always returns [] outside Quick Mode.
+     */
+    getEffectiveExcludedWidgets() {
+        if (this.state.mode !== 'quick') return [];
+        const saved = this.state.quickConfig.exclude || [];
+        if (saved.length === 0) return [];
+        const components = this._getActiveQuickLayoutInfo()?.components || [];
+        if (components.length === 0) return [];
+        const excludedSet = new Set(saved);
+        return components
+            .filter(component => excludedSet.has(component.name))
+            .map(component => component.name);
     }
 
     /**
@@ -337,6 +379,7 @@ class UnifiedApp {
         // Config changes trigger preview update
         this.layoutSelect.addEventListener('change', () => {
             this.state.updateQuickConfig({ layout: this.layoutSelect.value });
+            this._syncWidgetExcludePicker();
             this._requestPreview();
         });
 
@@ -696,6 +739,7 @@ class UnifiedApp {
 
         this.layoutSelect.value = pick.name;
         this.state.updateQuickConfig({ layout: pick.name });
+        this._syncWidgetExcludePicker();
     }
 
     /**
@@ -880,7 +924,8 @@ class UnifiedApp {
                         gps_dop_max: config.gpsDopMax,
                         gps_speed_max: config.gpsSpeedMax,
                         video_time_alignment: config.videoTimeAlignment || 'auto',
-                        time_offset_seconds: config.timeOffsetSeconds || 0
+                        time_offset_seconds: config.timeOffsetSeconds || 0,
+                        exclude: this.getEffectiveExcludedWidgets()
                     }),
                     signal
                 });
@@ -1120,6 +1165,7 @@ class UnifiedApp {
             if (this.state.mode === 'quick') {
                 // Quick mode: use predefined layout name
                 requestPayload.layout = config.layout;
+                requestPayload.exclude = this.getEffectiveExcludedWidgets();
             } else {
                 // Advanced mode: check for selected template
                 const templateManager = this.modeToggle?.templateManager;

@@ -20,7 +20,7 @@ from gpstitch.constants import (
     DEFAULT_UNITS_TEMPERATURE,
 )
 from gpstitch.models.job import RenderJobConfig, migrate_video_time_alignment
-from gpstitch.models.schemas import FileRole, FontSelection
+from gpstitch.models.schemas import FileRole, FontSelection, WidgetExclusion
 from gpstitch.services.file_manager import file_manager
 from gpstitch.services.job_manager import job_manager
 from gpstitch.services.render_service import render_service
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 
 # Request/Response models
-class RenderJobRequest(FontSelection):
+class RenderJobRequest(FontSelection, WidgetExclusion):
     """Request to start a render job."""
 
     session_id: str
@@ -330,6 +330,7 @@ async def start_render(request: RenderJobRequest, background_tasks: BackgroundTa
         gps_dop_max=request.gps_dop_max,
         gps_speed_max=request.gps_speed_max,
         smooth_animation=request.smooth_animation,
+        exclude=request.exclude,
     )
 
     # Create job
@@ -441,7 +442,7 @@ class BatchFileInput(BaseModel):
     output_path: str | None = None  # Auto-generated if not provided
 
 
-class BatchRenderRequest(FontSelection):
+class BatchRenderRequest(FontSelection, WidgetExclusion):
     """Request to start batch render jobs."""
 
     files: list[BatchFileInput] = Field(min_length=1)
@@ -663,6 +664,7 @@ async def start_batch_render(request: BatchRenderRequest, background_tasks: Back
                 gps_speed_max=request.gps_speed_max,
                 odo_offset=odo_offset,
                 smooth_animation=request.smooth_animation,
+                exclude=request.exclude,
             )
 
             # Create job with batch_id

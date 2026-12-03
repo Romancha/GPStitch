@@ -45,6 +45,7 @@ async def generate_command(request: CommandRequest) -> CommandResponse:
         video_time_alignment=video_time_alignment,
         ffmpeg_profile=request.ffmpeg_profile,
         smooth_animation=request.smooth_animation,
+        exclude=request.exclude,
     )
 
     return CommandResponse(

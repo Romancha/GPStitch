@@ -9,8 +9,9 @@ import os
 import re
 import shlex
 import tempfile
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from gpstitch.constants import (
     UNIT_OPTIONS,
     is_pycairo_available,
 )
+from gpstitch.models.schemas import normalize_exclude_list
 from gpstitch.scripts.gopro_dashboard_wrapper import (
     TS_DJI_META_SOURCE_ARG,
     TS_FONT_INDEX_ARG,
@@ -125,6 +127,15 @@ def _load_font_with_fallback(font: str | None = None, font_index: int = 0):
 
 
 @dataclass
+class LayoutComponent:
+    """A named component inside a layout XML."""
+
+    name: str
+    label: str
+    parent: str | None = None
+
+
+@dataclass
 class LayoutInfo:
     """Information about an available layout."""
 
@@ -133,6 +144,7 @@ class LayoutInfo:
     width: int
     height: int
     requires_cairo: bool = False
+    components: list[LayoutComponent] = field(default_factory=list)
 
 
 def _discover_local_layouts() -> list[str]:
@@ -200,18 +212,29 @@ def _resolve_canvas_dims(layout: str, layout_xml_path: str | Path | None) -> tup
     return layout_info.width, layout_info.height
 
 
-def _layout_requires_cairo(name: str) -> bool:
-    """Check if a layout XML contains cairo widgets."""
-    # Check local layouts first
+_COMPONENT_LABELS = {
+    "big_mph": "Speed",
+    "big_kph": "Speed",
+    "gps_info": "GPS Info",
+    "gps-lock": "GPS Lock",
+    "date_and_time": "Date & Time",
+    "date_time": "Date & Time",
+    "camera_info": "Camera Info",
+    "camera_info_2": "Camera Info 2",
+}
+
+_COMPONENT_UPPERCASE_WORDS = {"gps", "dji"}
+
+
+def _read_layout_xml(name: str) -> str | None:
+    """Read raw XML content for a local or gopro-overlay built-in layout."""
     local_path = Path(__file__).parent.parent / "layouts" / f"{name}.xml"
     if local_path.exists():
         try:
-            content = local_path.read_text(encoding="utf-8", errors="replace")
-            return "cairo" in content.lower()
+            return local_path.read_text(encoding="utf-8", errors="replace")
         except OSError:
-            return False
+            return None
 
-    # Check gopro-overlay built-in layouts
     try:
         from importlib.resources import as_file, files
 
@@ -219,10 +242,64 @@ def _layout_requires_cairo(name: str) -> bool:
 
         ref = files(gopro_layouts) / f"{name}.xml"
         with as_file(ref) as path:
-            content = path.read_text(encoding="utf-8", errors="replace")
-            return "cairo" in content.lower()
+            return path.read_text(encoding="utf-8", errors="replace")
     except Exception:
-        return False
+        return None
+
+
+def _format_component_label(name: str) -> str:
+    """Format an XML component name into a human-readable label."""
+    if name in _COMPONENT_LABELS:
+        return _COMPONENT_LABELS[name]
+    words = name.replace("_", " ").replace("-", " ").split()
+    return " ".join(w.upper() if w.lower() in _COMPONENT_UPPERCASE_WORDS else w.title() for w in words)
+
+
+def _extract_layout_components(xml_content: str) -> list[LayoutComponent]:
+    """Extract named components from a layout XML in document order.
+
+    Walks the entire XML tree so named widgets nested inside unnamed containers
+    (e.g. ``<translate>``) are discovered with their nearest named ancestor as
+    ``parent``.
+    """
+    try:
+        root = ET.fromstring(xml_content)
+    except ET.ParseError as exc:
+        logger.warning("Could not parse layout XML for component extraction: %s", exc)
+        return []
+
+    components: list[LayoutComponent] = []
+    seen: set[str] = set()
+
+    def _walk(element: ET.Element, nearest_named_parent: str | None) -> None:
+        raw_name = element.attrib.get("name")
+        name = raw_name.strip() if isinstance(raw_name, str) else ""
+        valid_name = bool(name) and not name.startswith("-") and not any(ch.isspace() for ch in name)
+        if valid_name:
+            if name not in seen:
+                seen.add(name)
+                components.append(
+                    LayoutComponent(
+                        name=name,
+                        label=_format_component_label(name),
+                        parent=nearest_named_parent,
+                    )
+                )
+            next_parent: str | None = name
+        else:
+            next_parent = nearest_named_parent
+
+        for child in element:
+            _walk(child, next_parent)
+
+    _walk(root, None)
+    return components
+
+
+def _layout_requires_cairo(name: str) -> bool:
+    """Check if a layout XML contains cairo widgets."""
+    content = _read_layout_xml(name)
+    return "cairo" in content.lower() if content is not None else False
 
 
 def get_available_layouts() -> list[LayoutInfo]:
@@ -251,13 +328,17 @@ def get_available_layouts() -> list[LayoutInfo]:
     for name in layout_names:
         width, height = _parse_resolution(name)
         display_name = _format_display_name(name)
+        xml_content = _read_layout_xml(name)
+        requires_cairo = "cairo" in xml_content.lower() if xml_content is not None else False
+        components = _extract_layout_components(xml_content) if xml_content is not None else []
         layouts.append(
             LayoutInfo(
                 name=name,
                 display_name=display_name,
                 width=width,
                 height=height,
-                requires_cairo=_layout_requires_cairo(name),
+                requires_cairo=requires_cairo,
+                components=components,
             )
         )
 
@@ -1388,6 +1469,7 @@ def render_preview(
     time_offset_seconds: int = 0,
     font: str | None = None,
     font_index: int = 0,
+    exclude: list[str] | None = None,
 ) -> tuple[bytes, int, int]:
     """Render a preview image for the given file and settings.
 
@@ -1487,6 +1569,9 @@ def render_preview(
             _apply_timeseries_processing(timeseries)
             framemeta = timeseries_to_framemeta(timeseries, units)
 
+        excluded_set = set(normalize_exclude_list(exclude))
+        include_widget = (lambda n: n not in excluded_set) if excluded_set else (lambda n: True)
+
         # Parse the layout XML
         create_widgets = layout_from_xml(
             layout_xml,
@@ -1494,6 +1579,7 @@ def render_preview(
             framemeta=framemeta,
             font=overlay_font,
             privacy=privacy,
+            include=include_widget,
             converters=converters,
         )
 
@@ -1888,6 +1974,7 @@ def generate_cli_command(
     smooth_animation: bool = False,
     font: str | None = None,
     font_index: int = 0,
+    exclude: list[str] | None = None,
 ) -> tuple[str, list[str]]:
     """Generate the CLI command for full video processing.
 
@@ -2089,6 +2176,13 @@ def generate_cli_command(
                 xml_path = _resolve_gopro_overlay_layout_path(layout)
                 cmd_parts.append("--layout xml")
                 cmd_parts.append(f"--layout-xml {shlex.quote(str(xml_path))}")
+
+    # Exclude specific named components from the overlay layout.
+    # gopro-dashboard declares --exclude with nargs="+" and action="store", so all
+    # names must follow a single --exclude flag (placed after positional args).
+    excluded = normalize_exclude_list(exclude)
+    if excluded:
+        cmd_parts.append("--exclude " + " ".join(shlex.quote(name) for name in excluded))
 
     # Always add unit options (CLI defaults differ from UI defaults)
     cmd_parts.append(f"--units-speed {shlex.quote(units_speed)}")

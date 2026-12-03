@@ -271,6 +271,10 @@
                         <label for="font-picker-trigger">Font</label>
                         <div id="font-picker" class="font-picker"></div>
                     </div>
+                    <div class="config-group" id="exclude-widgets-group">
+                        <label for="exclude-widgets-trigger">Overlay Widgets</label>
+                        <div id="exclude-widgets-picker" class="widget-exclude-picker"></div>
+                    </div>
                     <div class="config-group">
                         <label>FFmpeg Profile</label>
                         <select id="ffmpeg-profile"></select>
@@ -382,6 +386,7 @@
     <script src="/static/unified/js/components/BatchRenderModal.js"></script>
     <script src="/static/unified/js/components/Toast.js"></script>
     <script src="/static/unified/js/components/FontPicker.js"></script>
+    <script src="/static/unified/js/components/WidgetExcludePicker.js"></script>
     <script src="/static/unified/js/UnifiedApp.js"></script>
     <script>
         fetch('/api/version').then(r => r.json()).then(data => {

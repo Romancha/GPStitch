@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from gpstitch.constants import (
     DEFAULT_GPS_DOP_MAX,
@@ -103,6 +103,14 @@ class UploadResponse(BaseModel):
     files: list[FileInfo]  # All files in session with roles
 
 
+class LayoutComponentInfo(BaseModel):
+    """A named widget/component inside a layout XML that can be excluded."""
+
+    name: str
+    label: str
+    parent: str | None = None
+
+
 class LayoutInfo(BaseModel):
     """Information about an available layout."""
 
@@ -111,6 +119,7 @@ class LayoutInfo(BaseModel):
     width: int
     height: int
     requires_cairo: bool = False
+    components: list[LayoutComponentInfo] = Field(default_factory=list)
 
 
 class LayoutsResponse(BaseModel):
@@ -194,7 +203,50 @@ class FontSelection(BaseModel):
     font_index: int = Field(default=0, ge=0)  # Face index within a .ttc font collection
 
 
-class PreviewRequest(FontSelection):
+def normalize_exclude_list(values: list[str] | None) -> list[str]:
+    """Validate and normalize excluded layout widget names.
+
+    Strips surrounding whitespace, skips empty strings, deduplicates preserving
+    order, and rejects names that start with ``-`` or contain whitespace (which
+    would break ``argparse`` parsing of ``--exclude`` in ``gopro-dashboard.py``).
+    """
+    if values is None:
+        return []
+
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        if not isinstance(raw, str):
+            raise ValueError("Excluded widget names must be strings")
+        name = raw.strip()
+        if not name:
+            continue
+        if name.startswith("-"):
+            raise ValueError(f"Invalid excluded widget name {name!r}: cannot start with '-'")
+        if any(ch.isspace() for ch in name):
+            raise ValueError(f"Invalid excluded widget name {name!r}: cannot contain whitespace")
+        if name not in seen:
+            seen.add(name)
+            normalized.append(name)
+    return normalized
+
+
+class WidgetExclusion(BaseModel):
+    """Excluded layout widget names shared by preview, command and render requests."""
+
+    exclude: list[str] = Field(default_factory=list)
+
+    @field_validator("exclude", mode="before")
+    @classmethod
+    def _validate_exclude(cls, value: object) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, (list, tuple)):
+            raise ValueError("exclude must be a list of widget names")
+        return normalize_exclude_list(list(value))
+
+
+class PreviewRequest(FontSelection, WidgetExclusion):
     """Request for generating a preview image."""
 
     session_id: str
@@ -220,7 +272,7 @@ class PreviewResponse(BaseModel):
     frame_time_ms: int
 
 
-class CommandRequest(FontSelection):
+class CommandRequest(FontSelection, WidgetExclusion):
     """Request for generating a CLI command."""
 
     session_id: str

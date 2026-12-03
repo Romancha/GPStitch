@@ -55,6 +55,7 @@ async def generate_preview(request: PreviewRequest) -> PreviewResponse:
                 gpx_path=gpx_path,
                 video_time_alignment=request.video_time_alignment,
                 time_offset_seconds=request.time_offset_seconds,
+                exclude=request.exclude,
             ),
         )
 

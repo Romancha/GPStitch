@@ -3,7 +3,7 @@
 from fastapi import APIRouter
 
 from gpstitch.constants import is_pycairo_available
-from gpstitch.models.schemas import LayoutInfo, LayoutsResponse
+from gpstitch.models.schemas import LayoutComponentInfo, LayoutInfo, LayoutsResponse
 from gpstitch.services.renderer import get_available_layouts
 
 router = APIRouter()
@@ -21,6 +21,14 @@ async def get_layouts() -> LayoutsResponse:
                 width=layout.width,
                 height=layout.height,
                 requires_cairo=layout.requires_cairo,
+                components=[
+                    LayoutComponentInfo(
+                        name=component.name,
+                        label=component.label,
+                        parent=component.parent,
+                    )
+                    for component in layout.components
+                ],
             )
             for layout in layouts
         ],
