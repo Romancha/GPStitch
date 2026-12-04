@@ -1,5 +1,24 @@
 # Release Notes
 
+## Version 0.21.0 — 04 Dec 2026
+
+### 🆕 New
+
+- **Overlay widget exclusion** — A new Overlay Widgets picker in Quick Mode's Config panel lets you hide individual named widgets or widget groups from built-in layouts without creating custom template copies. Selections apply to the preview, the generated command, and single and batch renders, persist across reloads and layout switches, and include a "Show all" reset ([#16](https://github.com/Romancha/GPStitch/issues/16))
+
+### ✨ Improvements
+
+- **Automatic layout resolution matching** — Loading a new video in Quick Mode now automatically selects a built-in layout matching the video's resolution (keeping the same layout family when available, or preferring DJI drone layouts for SRT telemetry), so 1080p layouts no longer cover only the top-left corner of 4K footage. Restored sessions and manual layout choices are preserved
+
+### 🐞 Fixes
+
+- Fixed DJI drone SRT files missing camera metrics (ISO, shutter speed, aperture, EV, focal length, color temperature) when metadata tags have spaces before the colon, and fixed SRT time sync analysis and preview alignment so SRT tracks no longer trigger an unrecognized-filetype warning and now report accurate GPS time range and overlap using the video's recording modification time and subtitle timeline ([#41](https://github.com/Romancha/GPStitch/issues/41))
+- Fixed renders failing on Windows when `gopro-dashboard.py` is installed in Python's `Scripts/` directory or outside `PATH` — script discovery now checks installed package metadata and Python's `Scripts/` directory ([#42](https://github.com/Romancha/GPStitch/issues/42))
+- Fixed batch renders in Quick Mode failing to recognize built-in layouts other than `default-*` and `speed-awareness*` (such as `dji-drone-*` and `moto_*`) as predefined layouts
+- Fixed keyboard selection in the Font picker jumping back to the previously selected font when the font list refreshes while open
+
+---
+
 ## Version 0.20.1 — 20 Oct 2026
 
 ### 🐞 Fixes
